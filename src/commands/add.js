@@ -84,6 +84,30 @@ export const RESERVED_NAMES = {
   "3p": "the main Claude's local configuration folder (~/Library/Application Support/Claude-3p)",
 };
 
+// Every name the tool derives already starts with Claude: the launcher is
+// "Claude <Name>.app", the alias "claude-<name>", the folders ~/.claude-<name>
+// and Claude-<NAME>. A name that starts with "claude" itself doubles it, as in
+// "Claude Claude Qpg.app" and `claude-claude-qpg` (#24). Returns the name
+// without the prefix, or null when there is nothing to drop.
+export function withoutClaudePrefix(name) {
+  const m = String(name).match(/^claude-+(.+)$/);
+  return m ? m[1] : null;
+}
+
+// What a Desktop launcher must export for a profile's Code half: its config
+// folder, and its own GitHub CLI folder when it has one. `code` is either the
+// answers for a Code half about to be created ({ configDir, isolateGh }) or a
+// registry entry that already exists ({ configDir, ghConfigDir }). The launcher
+// is built before setupCode runs for a new profile, so the GitHub CLI folder
+// is worked out here rather than read from setupCode's result; leaving it out
+// built launchers without GH_CONFIG_DIR, so Claude Code opened from the Desktop
+// app used the default gh account until doctor --fix (#32).
+export function launcherDirsFor(code) {
+  if (!code) return { codeConfigDir: undefined, ghConfigDir: undefined };
+  const ghConfigDir = code.ghConfigDir || (code.isolateGh ? defaultGhConfigDirFor(code.configDir) : undefined);
+  return { codeConfigDir: code.configDir, ghConfigDir: ghConfigDir || undefined };
+}
+
 // A complete profile can still gain something: its own GitHub CLI login, if
 // gh is installed and the profile has a Code half that is not isolated yet.
 export function canEnableGh(profile, ghAvailable = hasGhCli()) {
@@ -176,6 +200,11 @@ export async function add() {
       if (RESERVED_NAMES[cleaned]) {
         return `"${cleaned}" is reserved. It would collide with ${RESERVED_NAMES[cleaned]}. Pick another name.`;
       }
+      // An existing profile keeps whatever name it already has.
+      const shorter = withoutClaudePrefix(cleaned);
+      if (shorter && !findProfile(cleaned)) {
+        return `Leave out "claude-": the tool adds it, so "${cleaned}" would become Claude ${titleCase(cleaned)}.app and the command claude-${cleaned}. Suggestion: "${shorter}"`;
+      }
       // An existing name is only an error when there is nothing left to add.
       // A Desktop-only profile that needs Claude Code (or the reverse) is a
       // half-built profile, and completing it is the whole point of linking.
@@ -252,8 +281,9 @@ export async function add() {
   let codeResult = null;
 
   if (desktopConfig) {
-    // Hand the Code config dir to the Desktop launcher so it can export
-    // CLAUDE_CONFIG_DIR. Without this, Claude Code sessions started from
+    // Hand the Code config dir (and the profile's own GitHub CLI folder, if
+    // it gets one) to the Desktop launcher so it can export CLAUDE_CONFIG_DIR
+    // and GH_CONFIG_DIR. Without this, Claude Code sessions started from
     // inside Claude Desktop fall back to ~/.claude in every profile, and
     // CLAUDE.md / settings.json / per-project memory merge across profiles
     // even though Desktop itself is cleanly isolated.
@@ -261,7 +291,7 @@ export async function add() {
     // omits --env and behaves exactly as it did before.
     desktopResult = setupDesktop({
       ...desktopConfig,
-      codeConfigDir: codeConfig?.configDir,
+      ...launcherDirsFor(codeConfig),
     });
   }
   if (codeConfig) {
@@ -413,7 +443,9 @@ async function enableGhForProfile(profile) {
   ok(`"${profile.name}" now has its own GitHub CLI config.`);
   console.log("");
   info("Sign in for this profile (run this once, from anywhere):");
-  console.log("  " + command(`GH_CONFIG_DIR="${tildify(ghConfigDir)}" gh auth login`));
+  // NOTE: absolute path, not tildified. A quoted "~" does not expand in
+  // zsh/bash, so GH_CONFIG_DIR="~/..." would point at a literal "~" folder.
+  console.log("  " + command(`GH_CONFIG_DIR="${ghConfigDir}" gh auth login`));
   console.log("");
   info("Then reload your shell so the updated alias takes effect:");
   console.log("  " + command(`source ${tildify(rcPath)}`));
@@ -512,7 +544,7 @@ async function linkExisting(profile, missing) {
     // there or we just created it.
     const desktopResult = setupDesktop({
       ...desktopConfig,
-      codeConfigDir: next.code ? next.code.configDir : undefined,
+      ...launcherDirsFor(next.code),
     });
     next.desktop = {
       dataDir: desktopResult.dataDir,
@@ -891,22 +923,23 @@ function printNextSteps({ name, desktopResult, codeResult }) {
     step("Next: sign in to Claude Desktop");
     explain(`
       The first time you launch the new Desktop profile, you'll need to sign
-      in with the account that should belong to it. Do this carefully:
+      in with the account that should belong to it.
 
-        1. Quit any other Claude window first (Cmd+Q from the menu bar).
-           Claude's sign-in flow uses a claude:// deep link that gets routed
-           to whatever Claude instance is running. If two are open at once,
-           the token can land on the wrong one.
+      Easiest, with your other Claude still open: choose "Continue with
+      email" and type the code from the email into the profile's window.
+      Don't click the link in that email.
 
+      Signing in with Google, or any way that finishes in your browser,
+      answers through a claude:// link, and macOS can hand it to your other
+      Claude instead, which ignores it (#24). For those:
+
+        1. Quit every other Claude window first (Cmd+Q from the menu bar).
         2. Double-click the new launcher (or run the open command below).
-
         3. Sign in with the account for this profile.
 
-        4. Quit the new profile (Cmd+Q) once you've confirmed it's logged in.
-
-      From now on, both profiles can run at the same time. Open your default
-      Claude from the Dock for the original account, and your new launcher
-      for this one.
+      Once it's signed in, both profiles can run at the same time. Open your
+      default Claude from the Dock for the original account, and your new
+      launcher for this one.
     `);
     info("First-launch command (only needed if you didn't drag the .app yet):");
     console.log(

@@ -45,6 +45,8 @@ import {
   launcherWaitsForHelper,
   copyClaudeIcon,
   findClaudeApp,
+  refreshLauncher,
+  LSREGISTER,
   DEFAULT_APPLET_BUNDLE_ID,
   DEFAULT_DESKTOP_CONFIG_FILE,
   desktopConfigFile,
@@ -288,7 +290,9 @@ function suggestPostinstall(dir, pkg) {
   if (post) {
     // Re-running the package's own postinstall is the least destructive fix
     // and usually the exact step that did not finish.
-    info(`    Re-run its install step: ${command(`cd "${tildify(dir)}" && ${post}`)}`);
+    // NOTE: absolute path, not tildified. A quoted "~" does not expand in
+    // zsh/bash, so cd "~/..." would fail.
+    info(`    Re-run its install step: ${command(`cd "${dir}" && ${post}`)}`);
   }
   info(`    Or reinstall: ${command(`npm install -g ${pkg.name || path.basename(dir)}@latest --force`)}`);
 }
@@ -458,25 +462,7 @@ function checkProfiles(t, reg) {
 // launchers as the same app and Dock double-clicks stop resolving. Profiles
 // created before v0.1.9 still carry the default ID unless `repair` was run.
 // This check finds them; --fix restamps and re-registers on the spot.
-
-const LSREGISTER =
-  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
-
-// After changing anything inside a launcher bundle, tell the system about it.
-// Finder and the Dock cache an app's icon against the bundle, so a rewritten
-// Info.plist with an unchanged bundle mtime shows up as a stale or blank tile.
-function refreshLauncher(appPath) {
-  try {
-    execFileSync("/usr/bin/touch", [appPath]);
-  } catch {
-    // Non-fatal.
-  }
-  try {
-    execFileSync(LSREGISTER, ["-f", appPath], { stdio: "pipe" });
-  } catch {
-    // Non-fatal; registration catches up on its own.
-  }
-}
+// refreshLauncher and LSREGISTER live in desktop.js, shared with `color`.
 
 // ---- Check: launcher names ---------------------------------------------------
 //
@@ -1381,7 +1367,9 @@ function checkGhIsolation(t, reg, fix) {
     } else {
       warn(`${p.name}: gh config folder is missing (${tildify(p.code.ghConfigDir)}).`);
       info("  gh will fall back to your default login for this profile.");
-      info(`  Recreate it with ${command(`mkdir -p "${tildify(p.code.ghConfigDir)}"`)} then sign in with ${command("gh auth login")}.`);
+      // NOTE: mkdir arg uses the absolute path, not tildified. A quoted "~"
+      // does not expand in zsh/bash. The warn line above keeps ~/ for display.
+      info(`  Recreate it with ${command(`mkdir -p "${p.code.ghConfigDir}"`)} then sign in with ${command("gh auth login")}.`);
       t.warnings++;
     }
   }
