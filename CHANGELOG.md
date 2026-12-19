@@ -3,6 +3,106 @@
 All notable changes to claude-multiprofile. Versions follow semver; the
 project is pre-1.0, so minor breakage may occur between 0.x releases.
 
+## 0.1.41 (2026-11-25)
+
+### Added
+
+- **`color`: change or remove a profile's Dock colour after creating it.**
+  Until now the colour could only be picked during `add`. `claude-multiprofile
+  color` lists each Desktop profile's colour, `color work blue` sets one, and
+  `color work none` brings back the standard icon (also spelled `colour`). It
+  re-tints the profile's copy of Claude and its launcher, and recompiles the
+  launcher in place so the colour it restores after a Claude update is the
+  new one; a Dock pin keeps working. Editing the registry by hand and running
+  `doctor --fix` was not enough: doctor saw the old tint as a colour present,
+  and the launcher put the old colour back after the next update.
+
+## 0.1.40 (2026-11-21)
+
+### Fixed
+
+- **A new profile with its own GitHub CLI login got a Desktop launcher
+  without it.** Reported by @ariel-jarosz in #32, with the cause. `add`
+  builds the Desktop launcher before it sets up the Code half, where the
+  GitHub CLI folder is decided, and never passed that folder to the
+  launcher. The shell alias exported `GH_CONFIG_DIR`, but Claude Code opened
+  from the Desktop app used your default GitHub account until `doctor --fix`
+  rebuilt the launcher. Adding the Desktop half to an existing Code profile
+  had the same gap. Both now pass the folder, so a new launcher exports it
+  from the start.
+
+  Profiles created before this are fixed by `doctor --fix`, which `upgrade`
+  runs for you.
+
+## 0.1.39 (2026-11-02)
+
+### Fixed
+
+- **Commands the tool prints now carry absolute paths, not a quoted `~`**
+  (by @danielagbo888-png in #31).
+  A tilde expands only when it is unquoted, so `open "~/Applications/Claude
+  WORK.app"` and `GH_CONFIG_DIR="~/.claude-work/gh" gh auth login` looked for
+  a folder literally named `~`. The launch hints, the GitHub CLI sign-in line
+  and doctor's repair suggestions now print the absolute path. Paths shown for
+  reading keep the shorter `~/` form.
+
+## 0.1.38 (2026-10-23)
+
+### Documentation
+
+- **The README's first sign-in section now starts with the email code**
+  (#24, by @hirorylabo in #25), the same advice `add` now gives, and says how it was tested:
+  Claude Desktop 2.42304.0 and 2.42304.2 on macOS 26.6, with the main
+  Claude open. Google sign-in keeps its steps there: quit every other Claude
+  window first. The troubleshooting entry for a profile that opened in your
+  other account now says that with the email code, you only need to quit
+  the new profile.
+
+## 0.1.37 (2026-10-20)
+
+### Changed
+
+- **`add` now suggests the sign-in that works with your other Claude open.**
+  Found by @hirorylabo in #24: in a new Desktop profile, choose "Continue
+  with email" and type the code from the email into the profile's window.
+  Nothing goes through `claude://`, so the main Claude can stay open, and
+  both stay signed in to their own accounts. Don't click the link in the
+  email, which does go through `claude://`. The end of `add` now says this
+  first, and keeps "quit every other Claude window" for Google and other
+  sign-ins that finish in the browser.
+
+### Not merged
+
+- **Giving each profile's copy its own app identity** (#22, by
+  @roccodebellis) was declined. Done correctly, it means the tool re-signs
+  Claude, keeps a code-signing key in your login keychain, and asks for your
+  login password after every Claude update. That is more than this tool
+  should carry, and the email code above covers the sign-in problem that
+  most needed it. The investigation behind it found the cause of #24.
+
+## 0.1.36 (2026-10-16)
+
+### Fixed
+
+- **A profile named "claude-something" got a doubled name.** Reported in
+  #24. The tool already puts Claude in front of everything it names, so a
+  profile called `claude-qpg` became `Claude Claude Qpg.app` and the command
+  `claude-claude-qpg`. `add` and `rename` now refuse a new name that starts
+  with "claude-" and suggest the name without it. A profile that already has
+  such a name keeps working, and `rename` can take it to a shorter one.
+
+### Documentation
+
+- **Why "Sign in with Google" can hang in a new profile** (#24). For Google,
+  Claude Desktop uses Apple's in-app sign-in sheet unless it believes it is
+  the app that handles `claude://` links, and it decides that by bundle ID. A
+  profile's copy shares Claude's bundle ID, so it always signs in through the
+  browser instead, and the `claude://` link that finishes the sign-in goes to
+  the main Claude if it is open, which ignores it. The README now explains
+  this next to the workaround: quit every other Claude window for the
+  profile's first sign-in. (This entry first said a profile with its own
+  bundle ID, #22, would avoid it. #22 was declined, see 0.1.37.)
+
 ## 0.1.35 (2026-10-13)
 
 ### Fixed

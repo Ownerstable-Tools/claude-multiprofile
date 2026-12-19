@@ -2291,3 +2291,210 @@ test("profileShell prefers what the profile recorded, and falls back to $SHELL f
     if (saved === undefined) delete process.env.SHELL; else process.env.SHELL = saved;
   }
 });
+
+test("withoutClaudePrefix: a name that would double the Claude the tool adds (#24)", async () => {
+  const { withoutClaudePrefix } = await import("../src/commands/add.js");
+  assert.equal(withoutClaudePrefix("claude-qpg"), "qpg");
+  assert.equal(withoutClaudePrefix("claude--work"), "work");
+  assert.equal(withoutClaudePrefix("claude"), null, "nothing left to keep");
+  assert.equal(withoutClaudePrefix("claudette"), null, "only the word itself");
+  assert.equal(withoutClaudePrefix("work"), null);
+});
+
+// ---------------------------------------------------------------------------
+// Paths in commands the user pastes: a quoted ~ does not expand
+// ---------------------------------------------------------------------------
+
+test("printLaunchHints: the Desktop command pastes without a quoted tilde", async (t) => {
+  const { printLaunchHints } = await import("../src/util.js");
+  const appPath = path.join(os.homedir(), "Applications", "Claude WORK.app");
+  const lines = [];
+  const real = console.log;
+  console.log = (s) => lines.push(String(s));
+  t.after(() => { console.log = real; });
+
+  printLaunchHints({ name: "work", code: null, desktop: { appPath } });
+  const out = lines.join("\n");
+
+  assert.ok(out.includes(`open "${appPath}"`), "the absolute path is what gets pasted");
+  assert.ok(!out.includes('"~/'), "zsh and bash expand ~ only when it is unquoted");
+});
+
+test("no emitted shell command quotes a tildified path", () => {
+  // `open "~/Applications/X.app"` looks for a folder literally named "~",
+  // because the shell expands a tilde only when it is unquoted. Every path
+  // that goes into a command the user is told to paste stays absolute.
+  const src = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "src");
+  const offenders = [];
+  const scan = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) { scan(file); continue; }
+      if (!file.endsWith(".js")) continue;
+      fs.readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+        if (/["']\$\{tildify\(/.test(line)) offenders.push(`${path.relative(src, file)}:${i + 1}`);
+      });
+    }
+  };
+  scan(src);
+  assert.deepEqual(offenders, []);
+});
+
+// #32: `add` built the Desktop launcher without GH_CONFIG_DIR, because the
+// launcher is built before setupCode decides the GitHub CLI folder.
+
+test("launcherDirsFor: a new Code half with its own gh login hands GH_CONFIG_DIR to the launcher (#32)", async () => {
+  const { launcherDirsFor } = await import("../src/commands/add.js");
+  const { defaultGhConfigDirFor } = await import("../src/code.js");
+  const cfg = path.join(os.tmpdir(), ".claude-work");
+  // Answers for a Code half about to be created.
+  assert.deepEqual(launcherDirsFor({ configDir: cfg, isolateGh: true }), {
+    codeConfigDir: cfg,
+    ghConfigDir: defaultGhConfigDirFor(cfg),
+  });
+  assert.deepEqual(launcherDirsFor({ configDir: cfg, isolateGh: false }), { codeConfigDir: cfg, ghConfigDir: undefined });
+  // A registry entry that already exists keeps the folder it recorded.
+  assert.deepEqual(launcherDirsFor({ configDir: cfg, ghConfigDir: "/x/gh" }), { codeConfigDir: cfg, ghConfigDir: "/x/gh" });
+  assert.deepEqual(launcherDirsFor({ configDir: cfg, ghConfigDir: null }), { codeConfigDir: cfg, ghConfigDir: undefined });
+  // No Code half: the launcher exports neither.
+  assert.deepEqual(launcherDirsFor(null), { codeConfigDir: undefined, ghConfigDir: undefined });
+  assert.deepEqual(launcherDirsFor(undefined), { codeConfigDir: undefined, ghConfigDir: undefined });
+});
+
+test("launcherDirsFor: a launcher built from it exports what doctor checks for (#32)", async (t) => {
+  if (process.platform !== "darwin") {
+    t.skip("osacompile is macOS only");
+    return;
+  }
+  const { launcherDirsFor } = await import("../src/commands/add.js");
+  const { compileApp, launcherCodeConfigDir, launcherGhConfigDir } = await import("../src/desktop.js");
+  const { defaultGhConfigDirFor } = await import("../src/code.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmp-gh-launcher-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cfg = path.join(root, ".claude-work");
+  const appPath = path.join(root, "Claude WORK.app");
+  compileApp({
+    name: "work",
+    dataDir: path.join(root, "data"),
+    appPath,
+    claudeAppPath: "/Applications/Claude.app", // only embedded, not resolved
+    ...launcherDirsFor({ configDir: cfg, isolateGh: true }),
+  });
+  assert.equal(launcherCodeConfigDir(appPath), cfg);
+  // The same comparison doctor's GitHub CLI check makes against the registry,
+  // where setupCode records defaultGhConfigDirFor(configDir).
+  assert.equal(launcherGhConfigDir(appPath), defaultGhConfigDirFor(cfg));
+});
+
+test("add: both places that build a new Desktop launcher pass the Code half through launcherDirsFor (#32)", () => {
+  const src = fs.readFileSync(path.resolve("src/commands/add.js"), "utf8");
+  const calls = src.split("setupDesktop({").slice(1).map((rest) => rest.slice(0, rest.indexOf("});")));
+  assert.equal(calls.length, 2, "add builds a new launcher in two places");
+  for (const body of calls) {
+    assert.match(body, /\.\.\.launcherDirsFor\(/, "each passes both folders, not only the Code config dir");
+  }
+});
+
+// ---- color command ----------------------------------------------------------
+
+test("color: parseColor accepts none and the eight colours, nothing else", async () => {
+  const { parseColor, COLOR_NAMES } = await import("../src/commands/color.js");
+  assert.equal(parseColor("none"), null);
+  assert.equal(parseColor("blue"), "blue");
+  assert.equal(parseColor(" Teal "), "teal", "case and spaces are forgiven");
+  assert.equal(parseColor("grey"), undefined);
+  assert.equal(parseColor(""), undefined);
+  assert.equal(parseColor("toString"), undefined, "not fooled by Object.prototype");
+  assert.deepEqual(COLOR_NAMES, ["none", "orange", "red", "yellow", "green", "teal", "blue", "purple", "pink"]);
+});
+
+test("color: withColor changes desktop.color and nothing else", async () => {
+  const { withColor } = await import("../src/commands/color.js");
+  const p = {
+    name: "work",
+    desktop: { dataDir: "/d", appPath: "/a.app", claudeAppPath: "/C.app", color: "red", selfUpdate: true },
+    code: { configDir: "/c", aliasName: "claude-work", ghConfigDir: "/c/gh" },
+  };
+  const blue = withColor(p, "blue");
+  assert.deepEqual(blue, { ...p, desktop: { ...p.desktop, color: "blue" } });
+  assert.equal(p.desktop.color, "red", "the original is not mutated");
+  assert.equal(withColor(p, null).desktop.color, null);
+});
+
+test("color: the recompiled launcher carries the new hue, and none carries no hue", async () => {
+  const { withColor } = await import("../src/commands/color.js");
+  const { helperSpecFor } = await import("../src/launchhelper.js");
+  const { buildLaunchAppleScript } = await import("../src/desktop.js");
+  const { COLORS } = await import("../src/appclone.js");
+  const p = { name: "work", desktop: { dataDir: "/d", appPath: "/Claude WORK.app", claudeAppPath: "/Applications/Claude.app", color: "red" } };
+  const scriptFor = (color) => {
+    const d = withColor(p, color).desktop;
+    const helper = helperSpecFor({ sourceAppPath: d.claudeAppPath, color: d.color, appPath: d.appPath });
+    return { helper, script: buildLaunchAppleScript(d.dataDir, "/clones/Claude work.app", null, null, true, helper) };
+  };
+  const blue = scriptFor("blue");
+  assert.equal(blue.helper.hue, String(COLORS.blue));
+  assert.ok(blue.script.includes(`'${COLORS.blue}'`), "the hue is passed to the helper");
+  assert.ok(!blue.script.includes(`'${COLORS.red}'`), "the old hue is gone");
+  assert.equal(scriptFor(null).helper.hue, "", "no colour, no re-tint after updates");
+});
+
+test("cli: color and colour both reach the color command", () => {
+  const src = fs.readFileSync(path.resolve("src/cli.js"), "utf8");
+  const handlers = src.slice(src.indexOf("const handlers = {"), src.indexOf("};", src.indexOf("const handlers = {")));
+  assert.match(handlers, /\bcolor\b/);
+  assert.match(handlers, /colour: color/);
+  assert.match(src, /color \[name\] \[colour\]/, "listed in the help");
+});
+
+// A real tint and a real removal, on a bundle carrying an .icns every Mac has,
+// so this runs on CI without Claude.app installed.
+function fakeBundle(root, name) {
+  const app = path.join(root, `${name}.app`);
+  fs.mkdirSync(path.join(app, "Contents", "Resources"), { recursive: true });
+  fs.copyFileSync(
+    "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns",
+    path.join(app, "Contents", "Resources", "icon.icns")
+  );
+  return app;
+}
+
+test("color: applyColor sets a custom icon and removeCustomIcon takes it off again", async (t) => {
+  if (process.platform !== "darwin") {
+    t.skip("CoreImage and NSWorkspace are macOS only");
+    return;
+  }
+  const { applyColor, removeCustomIcon, hasCustomIcon } = await import("../src/appclone.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmp-color-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = fakeBundle(root, "Tint");
+  assert.equal(hasCustomIcon(app), false);
+  applyColor(app, app, "blue");
+  assert.equal(hasCustomIcon(app), true, "tinted");
+  applyColor(app, app, "green");
+  assert.equal(hasCustomIcon(app), true, "re-tinted over the old colour");
+  removeCustomIcon(app);
+  assert.equal(hasCustomIcon(app), false, "back to the bundle's own icon");
+  assert.equal(fs.existsSync(path.join(app, "Icon\r")), false, "the icon file is gone too");
+  removeCustomIcon(app); // already plain: harmless
+});
+
+test("color: recompiling a tinted launcher in place keeps its bundle and its colour", async (t) => {
+  if (process.platform !== "darwin") {
+    t.skip("osacompile is macOS only");
+    return;
+  }
+  const { compileApp } = await import("../src/desktop.js");
+  const { applyColor, hasCustomIcon } = await import("../src/appclone.js");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cmp-color-launcher-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const icons = fakeBundle(root, "Icons");
+  const appPath = path.join(root, "Claude WORK.app");
+  const args = { name: "work", dataDir: path.join(root, "data"), appPath, claudeAppPath: "/Applications/Claude.app" };
+  compileApp(args);
+  applyColor(appPath, icons, "blue");
+  const inode = fs.statSync(appPath).ino;
+  compileApp(args);
+  assert.equal(fs.statSync(appPath).ino, inode, "same bundle directory, so the Dock pin survives");
+  assert.equal(hasCustomIcon(appPath), true, "the colour survives the recompile");
+});
